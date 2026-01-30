@@ -158,6 +158,40 @@ def _get_jsonl_summary(filepath, max_length=200):
     return "(no summary)"
 
 
+def find_subagents(session_path):
+    """Find all subagent JSONL files for a given session.
+
+    Args:
+        session_path: Path to the main session JSONL file
+
+    Returns:
+        List of Path objects for subagent JSONL files, sorted alphabetically.
+        Returns empty list if no subagents found or if session doesn't exist.
+    """
+    session_path = Path(session_path)
+
+    # Check if session file exists
+    if not session_path.exists():
+        return []
+
+    # Extract session ID from filename (without extension)
+    session_id = session_path.stem
+
+    # Look for subagents directory: {parent}/{session_id}/subagents/
+    subagent_dir = session_path.parent / session_id / "subagents"
+
+    if not subagent_dir.exists():
+        return []
+
+    # Find all agent-*.jsonl files
+    subagent_files = list(subagent_dir.glob("agent-*.jsonl"))
+
+    # Sort alphabetically by filename
+    subagent_files.sort(key=lambda p: p.name)
+
+    return subagent_files
+
+
 def find_local_sessions(folder, limit=10):
     """Find recent JSONL session files in the given folder.
 
@@ -1295,9 +1329,18 @@ def generate_index_pagination_html(total_pages):
     return _macros.index_pagination(total_pages)
 
 
-def generate_html(json_path, output_dir, github_repo=None):
+def generate_html(json_path, output_dir, github_repo=None, breadcrumb_path=None, agent_id=None):
+    """Generate HTML transcript from a session file.
+
+    Args:
+        json_path: Path to session JSONL or JSON file
+        output_dir: Directory to write HTML files
+        github_repo: Optional GitHub repo (owner/name) for commit links
+        breadcrumb_path: Optional path back to parent session (e.g., "../../index.html")
+        agent_id: Optional agent ID for subagents (e.g., "a0df4b9")
+    """
     output_dir = Path(output_dir)
-    output_dir.mkdir(exist_ok=True)
+    output_dir.mkdir(exist_ok=True, parents=True)
 
     # Load session file (supports both JSON and JSONL)
     data = parse_session_file(json_path)
@@ -1378,6 +1421,7 @@ def generate_html(json_path, output_dir, github_repo=None):
             total_pages=total_pages,
             pagination_html=pagination_html,
             messages_html="".join(messages_html),
+            breadcrumb_path=breadcrumb_path,
         )
         (output_dir / f"page-{page_num:03d}.html").write_text(
             page_content, encoding="utf-8"
@@ -1450,6 +1494,20 @@ def generate_html(json_path, output_dir, github_repo=None):
     timeline_items.sort(key=lambda x: x[0])
     index_items = [item[2] for item in timeline_items]
 
+    # Find subagents before rendering index (so we can include them)
+    json_path = Path(json_path)
+    subagent_files = find_subagents(json_path)
+    subagent_info = []
+    for subagent_file in subagent_files:
+        agent_id = subagent_file.stem  # e.g., "agent-a0df4b9"
+        # Extract short agent ID (e.g., "a0df4b9")
+        short_id = agent_id.replace("agent-", "")
+        subagent_info.append({
+            "id": short_id,
+            "full_id": agent_id,
+            "link": f"subagents/{agent_id}/index.html"
+        })
+
     index_pagination = generate_index_pagination_html(total_pages)
     index_template = get_template("index.html")
     index_content = index_template.render(
@@ -1462,12 +1520,32 @@ def generate_html(json_path, output_dir, github_repo=None):
         total_commits=total_commits,
         total_pages=total_pages,
         index_items_html="".join(index_items),
+        subagents=subagent_info,
+        breadcrumb_path=breadcrumb_path,
+        agent_id=agent_id,
     )
     index_path = output_dir / "index.html"
     index_path.write_text(index_content, encoding="utf-8")
     print(
         f"Generated {index_path.resolve()} ({total_convs} prompts, {total_pages} pages)"
     )
+
+    # Process subagents if they exist
+    if subagent_files:
+        subagent_output_dir = output_dir / "subagents"
+        for subagent_file in subagent_files:
+            full_agent_id = subagent_file.stem  # e.g., "agent-a0df4b9"
+            short_agent_id = full_agent_id.replace("agent-", "")  # e.g., "a0df4b9"
+            agent_output = subagent_output_dir / full_agent_id
+            # Recursively generate HTML for each subagent
+            # Pass breadcrumb path to link back to main session
+            generate_html(
+                subagent_file,
+                agent_output,
+                github_repo=github_repo,
+                breadcrumb_path="../../index.html",
+                agent_id=short_agent_id
+            )
 
 
 @click.group(cls=DefaultGroup, default="local", default_if_no_args=True)
